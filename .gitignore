@@ -53,3 +53,8 @@ runs/
 # Misc
 *.pptx
 *.log
+
+
+# Demo output
+demo/
+.pytest_cache/
