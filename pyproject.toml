@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "zebrapheno"
+version = "2.0.0"
+description = "Zebrafish larva tracking and well-level locomotion statistics"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24", "pandas>=2.0", "scipy>=1.10", "statsmodels>=0.14", "opencv-python-headless>=4.8"]
+
+[project.optional-dependencies]
+track = ["ultralytics>=8.0"]
+test = ["pytest>=7"]
+
+[project.scripts]
+zebrapheno = "zebrapheno.__main__:main"
+
+[tool.setuptools]
+packages = ["zebrapheno"]
+py-modules = ["yolo_tracker_v2", "metric_evaluator"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

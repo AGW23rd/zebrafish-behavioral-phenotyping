@@ -1,144 +1,99 @@
 # Zebrafish Behavioral Phenotyping
 
-**Automated locomotion tracking, multi-parametric health scoring, and survival prediction of zebrafish larvae using YOLO-based computer vision.**
+**From plate videos to well-level locomotion statistics for zebrafish larvae, without hiding the steps that change the answer.**
 
-[![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/downloads/)
+[![tests](https://github.com/AGW23rd/zebrafish-behavioral-phenotyping/actions/workflows/tests.yml/badge.svg)](https://github.com/AGW23rd/zebrafish-behavioral-phenotyping/actions/workflows/tests.yml)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
----
+## What it does
 
-## Overview
+| Step | Command or file | Output |
+|---|---|---|
+| Detect and track larvae (YOLO + ByteTrack, SORT, OC-SORT or UKF) | `zebrapheno track`, `yolo_tracker_v2.py` | every detection, unfiltered, plus a settings log |
+| Select detections by a stated rule | `--rule 0.5:10` | confidence floor and minimum track length |
+| Correct jitter and measure movement | `zebrapheno metrics` | one row per well: speed, bouts, stopping, thigmotaxis |
+| Compare groups with the plate as the replicate | `zebrapheno compare` | effect size and three p-values, weakest to strictest |
+| Check whether the selection rule drives the result | `zebrapheno sensitivity` | the same comparison under several rules |
+| Survival from count sheets | `zebrapheno survival` | survival with 95 % CI, hazard ratio |
+| Agreement between embryo scorers | `zebrapheno agreement` | ICC(2,1), Krippendorff's alpha |
+| Benchmark trackers on simulated motion | `benchmark_tracker.py` | HOTA, IDF1, MOTA |
 
-This repository contains the complete pipeline for:
+## Try it in one minute
 
-1. **Real-time multi-object tracking** of zebrafish larvae in multi-well plates using YOLO (v8/v11/v12) with Unscented Kalman Filter (UKF) and multiple association strategies (SORT, ByteTrack, OC-SORT)
-2. **Automated behavioral phenotyping** via a 7-metric composite scoring system (velocity variance, acceleration, thigmotaxis, burst frequency, asymmetry index, V_max, A_max)
-3. **Survival prediction** — larval health scores strongly predict 30-day survival outcomes 
-4. **Tracker benchmarking** across 8 synthetic motion types (linear, random walk, Lévy flight, Brownian bridge, correlated random walk, Perlin noise, spiral, curve)
-
-
-
-## Repository Structure
-
-```
-├── yolo_tracker_v2.py        # Core multi-object tracker (SORT/ByteTrack/OC-SORT + UKF)
-├── score_larvae1.py          # 7-metric composite health scoring system
-├── benchmark_tracker.py      # Tracker benchmarking framework (8 motion types)
-├── metric_evaluator.py       # MOT metrics (MOTA, IDF1, HOTA)
-├── analyze_wells.py          # Per-well locomotion summary extraction
-├── survival_analysis.py      # Kaplan-Meier curves + Cox PH models
-├── spatial_density.py        # Spatial density maps & thigmotaxis visualization
-├── requirements.txt          # Python dependencies
-└── README.md
-```
-
-## Installation
+No videos or model needed. The demo data are simulated.
 
 ```bash
 git clone https://github.com/AGW23rd/zebrafish-behavioral-phenotyping.git
 cd zebrafish-behavioral-phenotyping
-pip install -r requirements.txt
+pip install -e .
+
+python -m zebrapheno simulate --out demo
+python -m zebrapheno metrics demo/detections.csv demo/wells.csv demo/design.csv --min-detections 300
+python -m zebrapheno compare well_metrics.csv
+python -m zebrapheno sensitivity demo/detections.csv demo/wells.csv demo/design.csv --min-detections 300
 ```
 
-> **Note:** For real-time tracking, you also need a YOLO model file (e.g., `yolov8n.pt` or a custom-trained `.pt` file). These are not included in this repository due to file size.
+## Use it on your own videos
+
+```bash
+pip install -e ".[track]"
+python -m zebrapheno track "videos/*.avi" --weights your_model.pt --out tracks
+python -m zebrapheno metrics "tracks/*.csv" wells.csv design.csv --rule 0.5:10 --fps 20 --radius-px 232 --well-mm 35
+python -m zebrapheno compare well_metrics.csv -a treated -b control
+```
+
+Model weights are not included. You supply two small tables:
+
+- `wells.csv`: `video, well, cx, cy`, the centre of each well in pixels
+- `design.csv`: `video, group`, plus anything else known per plate, such as age (`--covariate age_dpf`)
+
+Set `--fps`, `--radius-px` and `--well-mm` for your own camera and plate. The jitter threshold and bout threshold are fields of `Arena` in [`zebrapheno/kinematics.py`](zebrapheno/kinematics.py); measure them on a still larva from your own rig.
+
+To use the tracker directly:
+
+```python
+from yolo_tracker_v2 import create_tracker
+
+tracker = create_tracker("bytetrack", dict(max_age=60, min_hits=3, iou_threshold=0.3))
+for i, frame in enumerate(frames):
+    tracks = tracker.update(model(frame), frame_id=i)
+```
+
+## Five rules built into the code
+
+1. **Raw output is never overwritten.** Selection is a separate, reported step.
+2. **Track IDs are not animals.** A lost larva returns with a new ID, so the well is the unit that gets measured.
+3. **Wells on one plate are not independent.** `compare` always shows the plate-level test beside the well-level one.
+4. **Jitter is not swimming.** Steps below the noise of a still larva's bounding box count as zero.
+5. **No speed means no vote.** Frames where speed cannot be computed are left out of the stop fraction, not counted as movement.
+
+## What it cannot tell you
+
+- Anything about an individual larva when several share a well.
+- Exact swimming speed. Motion blur hides the fastest frames, so compare groups filmed the same way.
+- Fine bout kinematics at 20 frames per second, where one bout lasts only a few frames.
+
+## What changed in version 2
+
+Version 1 scored larvae with a weighted composite of seven metrics computed per track. No validation of those weights is available here, and the score is **not** the embryo quality score used for survival. The version 1 scripts are kept in [`legacy/`](legacy/) for the record and should not be used for new analyses.
 
 ## Data
 
-
-1. **Run the pipeline** yourself: `yolo_tracker_v2.py` → `score_larvae1.py` → `analyze_wells.py`
-2. **Contact the authors** to request the dataset for review purposes
-
-## Usage
-
-### 1. Real-Time Tracking
-
-```python
-from yolo_tracker_v2 import YOLOTracker
-
-tracker = YOLOTracker(
-    model_path="your_model.pt",
-    tracker_type="bytetrack",  # or "sort", "ocsort"
-    max_age=30,
-    min_hits=3
-)
-
-# Process video frames
-for frame in video_source:
-    tracked_objects = tracker.update(frame)
-```
-
-### 2. Larvae Health Scoring
-
-```bash
-python score_larvae1.py
-```
-
-Reads locomotion data from `runs/locomotion_raw_data*.xlsx` and produces a scored output with:
-- **Quality Score** (1–10 scale)
-- **Precision Grade** (A/B/C/D)
-- Individual metrics: V_max, A_max, bout frequency, thigmotaxis index, asymmetry index
-
-### 3. Tracker Benchmarking
-
-```bash
-python benchmark_tracker.py
-```
-
-Evaluates tracker performance (MOTA, IDF1, HOTA) across synthetic motion scenarios with configurable object counts and motion types.
-
-### 4. Survival Analysis
-
-```bash
-python survival_analysis.py
-```
-
-Generates Kaplan-Meier survival curves and Cox proportional hazards models stratified by health-score group.
-
-## Scoring System
-
-The composite health score combines 7 behavioral metrics with empirically calibrated weights:
-
-| Metric | Weight | Direction |
-|---|---|---|
-| Velocity S.D. (rank) | 20% | Higher = healthier |
-| Acceleration S.D. (rank) | 15% | Higher = healthier |
-| Thigmotaxis Index | 15% | Lower = healthier (inverted) |
-| V_max (rank) | 15% | Higher = healthier |
-| A_max (rank) | 10% | Higher = healthier |
-| Bout Frequency (rank) | 15% | Higher = healthier |
-| Asymmetry Index | 10% | Lower = healthier (inverted) |
-
-## Tracker Architecture
-
-The tracking pipeline implements:
-
-- **Unscented Kalman Filter (UKF)** for non-linear state estimation with 8D state vector `[x, y, w, h, vx, vy, vw, vh]`
-- **Hungarian algorithm** (scipy `linear_sum_assignment`) for optimal detection-to-track assignment
-- **Gating** to reject implausible associations
-- **Optional ReID** via appearance embedding for identity recovery after occlusion
+The experimental data are not in this repository and no results are reported here. Please contact the authors.
 
 ## Citation
 
-If you use this code in your research, please cite:
-
 ```bibtex
 @software{zebrafish_behavioral_phenotyping,
-  title  = {Zebrafish Behavioral Phenotyping: Automated Locomotion Tracking and Survival Prediction},
-  author = {AGW23rd and Liao, Bo-Kai},
+  title  = {Zebrafish Behavioral Phenotyping},
+  author = {Watts, Andrew Gift and Liao, Bo-Kai},
   year   = {2026},
+  version = {2.0.0},
   url    = {https://github.com/AGW23rd/zebrafish-behavioral-phenotyping}
 }
 ```
 
-## Acknowledgments
+## People and license
 
-This project was developed under the supervision of **Prof. Bo-Kai Liao**.
-
-## License
-
-This project is licensed under the MIT License — see [LICENSE](LICENSE) for details.
-
-## Contributors
-
-- [AGW23rd](https://github.com/AGW23rd)
-- [Prof. Bo-Kai Liao](https://github.com/LBK888) (Supervisor)
+[Andrew Gift Watts](https://github.com/AGW23rd), supervised by [Prof. Bo-Kai Liao](https://github.com/LBK888). MIT License, see [LICENSE](LICENSE).
